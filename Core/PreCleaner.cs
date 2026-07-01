@@ -1,18 +1,18 @@
 using System.Text;
 using System.Text.RegularExpressions;
+using ValidadorCsv.Shared;
+using static ValidadorCsv.Shared.Constants;
 
 namespace ValidadorCsv.Core;
 
 internal static partial class PreCleaner
 {
-    private const int MinSemicolonRun = 3;
-    private static readonly char[] JoinTrimChars = [';', ' ', '\t'];
-
     [GeneratedRegex(@"^\s*\d+;")]
     private static partial Regex RecordStart();
 
-    private static Finding AvisoCorrigido(int line, string mensagem) =>
-        new(Severity.Aviso, line, Finding.NoColumn, mensagem, AutoFixed: true);
+    private static readonly char[] JoinTrimChars = [';', ' ', '\t'];
+
+    private static Finding AvisoCorrigido(int line, string mensagem) => new(Severity.Aviso, line, Finding.NoColumn, mensagem, AutoFixed: true);
 
     public static (List<LogicalLine> Lines, List<Finding> Actions) Clean(string text, char delimiter)
     {
@@ -37,8 +37,7 @@ internal static partial class PreCleaner
                 var last = lines[^1];
                 var joined = last.Text.TrimEnd(JoinTrimChars) + " " + line.TrimStart(JoinTrimChars);
                 lines[^1] = last with { Text = joined };
-                actions.Add(AvisoCorrigido(last.Orig,
-                    $"Quebra de linha juntada (linha física {physicalNumber} unida à linha {last.Orig})."));
+                actions.Add(AvisoCorrigido(last.Orig, ValidationMessages.QuebraJuntada(physicalNumber, last.Orig)));
             }
         }
 
@@ -47,8 +46,7 @@ internal static partial class PreCleaner
             var (clean, removed) = CollapseSemicolonRuns(lines[i].Text, delimiter, MinSemicolonRun);
             if (removed > 0)
             {
-                actions.Add(AvisoCorrigido(lines[i].Orig,
-                    $"{removed} ponto(s) e vírgula em sequência removido(s)."));
+                actions.Add(AvisoCorrigido(lines[i].Orig, ValidationMessages.VirgulasEmSequencia(removed)));
                 lines[i] = lines[i] with { Text = clean };
             }
         }

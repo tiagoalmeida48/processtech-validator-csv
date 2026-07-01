@@ -1,82 +1,126 @@
 using System.Text;
+using static ValidadorCsv.Shared.Constants;
 
 namespace ValidadorCsv.Core;
 
 internal static class CsvParser
 {
-    private const char Quote = '"';
-
     public static List<CsvRecord> Parse(string text, char delimiter, out bool unterminatedQuote)
     {
-        var records = new List<CsvRecord>();
-        var fields = new List<string>();
-        var sb = new StringBuilder();
+        var scanner = new Scanner(text, delimiter);
+        var records = scanner.ScanAll();
+        unterminatedQuote = scanner.UnterminatedQuote;
+        return records;
+    }
 
-        var inQuotes = false;
-        var embeddedNl = false;
-        var malformed = false;
-        var recordHasContent = false;
-        var line = 1;
-        var recordStartLine = 1;
-        var recordStartChar = 0;
-        unterminatedQuote = false;
+    private sealed class Scanner(string text, char delimiter)
+    {
+        private readonly List<CsvRecord> _records = [];
+        private readonly StringBuilder _field = new();
+        private List<string> _fields = [];
 
-        void EndField()
+        private bool _insideQuotes;
+        private bool _hadEmbeddedNewline;
+        private bool _hadMalformedQuote;
+        private bool _recordHasContent;
+        private int _lineNumber = 1;
+        private int _recordStartLine = 1;
+        private int _position;
+
+        public bool UnterminatedQuote { get; private set; }
+
+        public List<CsvRecord> ScanAll()
         {
-            fields.Add(sb.ToString());
-            sb.Clear();
+            for (_position = 0; _position < text.Length; _position++)
+            {
+                var c = text[_position];
+                if (_insideQuotes) ScanInsideQuotes(c);
+                else ScanOutsideQuotes(c);
+            }
+
+            if (_insideQuotes) UnterminatedQuote = true;
+            if (_recordHasContent) EndRecord();
+
+            return _records;
         }
 
-        void EndRecord(int endChar)
+        private void ScanInsideQuotes(char c)
         {
-            EndField();
-            records.Add(new CsvRecord
+            if (c == Quote)
             {
-                Line = recordStartLine,
-                Fields = fields,
-                RawText = text.Substring(recordStartChar, endChar - recordStartChar),
-                HadEmbeddedNewline = embeddedNl,
-                MalformedQuote = malformed,
-            });
-            fields = [];
-            embeddedNl = false;
-            malformed = false;
-            recordHasContent = false;
-        }
-
-        for (var i = 0; i < text.Length; i++)
-        {
-            var c = text[i];
-
-            if (inQuotes)
+                if (NextIsQuote()) { _field.Append(Quote); _position++; }
+                else _insideQuotes = false;
+            }
+            else if (c == Newline)
             {
-                if (c == Quote)
-                {
-                    if (i + 1 < text.Length && text[i + 1] == Quote) { sb.Append(Quote); i++; }
-                    else inQuotes = false;
-                }
-                else if (c == '\n') { embeddedNl = true; sb.Append('\n'); line++; }
-                else sb.Append(c);
+                _hadEmbeddedNewline = true;
+                _field.Append(Newline);
+                _lineNumber++;
             }
             else
             {
-                if (c == Quote)
-                {
-                    if (sb.Length == 0) inQuotes = true;
-                    else { malformed = true; sb.Append(Quote); }
-                    recordHasContent = true;
-                }
-                else if (c == delimiter) { EndField(); recordHasContent = true; }
-                else if (c == '\n') { EndRecord(i); line++; recordStartLine = line; recordStartChar = i + 1; }
-                else { sb.Append(c); recordHasContent = true; }
+                _field.Append(c);
             }
         }
 
-        if (inQuotes) unterminatedQuote = true;
+        private void ScanOutsideQuotes(char c)
+        {
+            if (c == Quote) OpenQuoteOrFlagStray();
+            else if (c == delimiter) EndFieldAtDelimiter();
+            else if (c == Newline) EndLine();
+            else AppendContent(c);
+        }
 
-        if (recordHasContent)
-            EndRecord(text.Length);
+        private void OpenQuoteOrFlagStray()
+        {
+            if (_field.Length == 0) _insideQuotes = true;
+            else { _hadMalformedQuote = true; _field.Append(Quote); }
+            _recordHasContent = true;
+        }
 
-        return records;
+        private void AppendContent(char c)
+        {
+            _field.Append(c);
+            _recordHasContent = true;
+        }
+
+        private void EndFieldAtDelimiter()
+        {
+            EndField();
+            _recordHasContent = true;
+        }
+
+        private void EndLine()
+        {
+            EndRecord();
+            _lineNumber++;
+            _recordStartLine = _lineNumber;
+        }
+
+        private void EndField()
+        {
+            _fields.Add(_field.ToString());
+            _field.Clear();
+        }
+
+        private void EndRecord()
+        {
+            EndField();
+            _records.Add(new CsvRecord
+            {
+                Line = _recordStartLine,
+                Fields = _fields,
+                HadEmbeddedNewline = _hadEmbeddedNewline,
+                MalformedQuote = _hadMalformedQuote,
+            });
+
+            _fields = [];
+            _hadEmbeddedNewline = false;
+            _hadMalformedQuote = false;
+            _recordHasContent = false;
+        }
+
+        private bool NextIsQuote() =>
+            _position + 1 < text.Length && text[_position + 1] == Quote;
     }
 }

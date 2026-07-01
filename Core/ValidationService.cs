@@ -1,13 +1,11 @@
 using System.Text;
+using ValidadorCsv.Shared;
+using static ValidadorCsv.Shared.Constants;
 
 namespace ValidadorCsv.Core;
 
 public static class ValidationService
 {
-    private const char Delimiter = ';';
-    private const char Bom = '﻿';
-    private const string LineJoinPrefix = "Quebra de linha";
-
     private static readonly string[] ExpectedHeader =
     [
         "Ordem do ciclo", "Ordem do ciclo predecessor", "Descrição do Ciclo",
@@ -21,7 +19,7 @@ public static class ValidationService
 
     private static int ColCount => ExpectedHeader.Length;
 
-    private static readonly (string Name, int OrderIdx, int DescIdx, int[] ScopeIdx)[] Levels =
+    private static readonly (string Name, int OrderColumn, int DescColumn, int[] ScopeColumns)[] Levels =
     [
         ("Ciclo",  0, 2, [0]),
         ("Plano",  3, 5, [0, 3]),
@@ -52,10 +50,6 @@ public static class ValidationService
         {
             Encoding = encodingName,
             RecordCount = result.RecordCount,
-            CellsTrimmed = result.CellsTrimmed,
-            SemicolonsRemoved = result.SemicolonsRemoved,
-            LinesJoined = preActions.Count(a => a.Message.StartsWith(LineJoinPrefix)),
-            ManualErros = manual.Count(m => m.Sev == nameof(Severity.Erro)),
             Auto = auto,
             Manual = manual,
             CorrectedCsv = result.CorrectedCsv,
@@ -65,281 +59,244 @@ public static class ValidationService
     private static (List<ReportItem> Auto, List<ReportItem> Manual) SplitFindings(
         List<Finding> findings, List<Finding> preActions, List<LogicalLine> cleanLines)
     {
-        var all = preActions
-            .Concat(findings.Select(f => f with { Line = OrigLine(f.Line) }))
+        var ordered = preActions
+            .Concat(findings.Select(f => f with { Line = ToOriginalLine(f.Line) }))
+            .OrderBy(f => f.Line).ThenBy(f => f.Column, StringComparer.Ordinal)
             .ToList();
 
-        return (Pick(true), Pick(false));
+        var auto = ordered.Where(f => f.AutoFixed).Select(ToReportItem).ToList();
+        var manual = ordered.Where(f => !f.AutoFixed).Select(ToReportItem).ToList();
+        return (auto, manual);
 
-        List<ReportItem> Pick(bool autoFixed) => all
-            .Where(f => f.AutoFixed == autoFixed)
-            .OrderBy(f => f.Line).ThenBy(f => f.Column, StringComparer.Ordinal)
-            .Select(ToItem).ToList();
+        int ToOriginalLine(int line) =>
+            line >= 1 && line <= cleanLines.Count ? cleanLines[line - 1].Orig : line;
 
-        static ReportItem ToItem(Finding f) =>
+        static ReportItem ToReportItem(Finding f) =>
             new(f.Line, f.Sev.ToString(), f.Column == Finding.NoColumn ? f.Message : $"{f.Column}: {f.Message}");
-
-        int OrigLine(int line) => line >= 1 && line <= cleanLines.Count ? cleanLines[line - 1].Orig : line;
     }
 
     private static ValidationResult Validate(List<CsvRecord> records, bool unterminatedQuote)
     {
-        var r = new ValidationResult { RecordCount = Math.Max(0, records.Count - 1) };
+        var result = new ValidationResult { RecordCount = Math.Max(0, records.Count - 1) };
 
         if (unterminatedQuote)
-            r.Findings.Add(Erro(records[^1].Line,
-                "Aspas abertas e nunca fechadas no fim do arquivo — registro truncado."));
+            result.Findings.Add(Erro(records[^1].Line, ValidationMessages.RegistroTruncado));
 
         if (records.Count == 0)
         {
-            r.Findings.Add(Erro(1, "Arquivo vazio."));
-            return r;
+            result.Findings.Add(Erro(1, ValidationMessages.ArquivoVazio));
+            return result;
         }
 
-        ValidateHeader(records[0], r);
+        ValidateHeader(records[0], result);
 
-        var maps = Levels
-            .Select(_ => new Dictionary<string, (string Desc, int Line)>(StringComparer.Ordinal))
+        var knownByLevel = Levels
+            .Select(_ => new Dictionary<string, (string Description, int Line)>(StringComparer.Ordinal))
             .ToArray();
 
-        var sb = new StringBuilder();
+        var corrected = new StringBuilder();
 
-        for (var idx = 0; idx < records.Count; idx++)
+        for (var index = 0; index < records.Count; index++)
         {
-            var rec = records[idx];
+            var record = records[index];
 
-            CheckEmbeddedNewlineAndQuotes(rec, r);
-            var outFields = CheckColumnCount(rec, r);
-            CheckSemicolonRun(rec, r);
-            CheckFields(rec, r);
+            CheckEmbeddedNewlineAndQuotes(record, result);
+            var fields = CheckColumnCount(record, result);
+            CheckFields(record, result);
 
-            if (idx > 0 && outFields.Count == ColCount)
-                CheckRule1(rec.Line, outFields, maps, r);
+            var isDataRow = index > 0;
+            if (isDataRow && fields.Count == ColCount)
+                CheckDescriptionConsistency(record.Line, fields, knownByLevel, result);
 
-            AppendCorrectedRow(sb, outFields, r);
+            AppendCorrectedRow(corrected, fields);
         }
 
-        r.CorrectedCsv = sb.ToString();
-        return r;
+        result.CorrectedCsv = corrected.ToString();
+        return result;
     }
 
-    private static void CheckEmbeddedNewlineAndQuotes(CsvRecord rec, ValidationResult r)
+    private static void CheckEmbeddedNewlineAndQuotes(CsvRecord record, ValidationResult result)
     {
-        if (rec.HadEmbeddedNewline)
-            r.Findings.Add(Erro(rec.Line,
-                "Quebra de linha dentro de um campo — o registro ocupa mais de uma linha.", autoFixed: true));
-        if (rec.MalformedQuote)
-            r.Findings.Add(Aviso(rec.Line,
-                "Aspas (\") em posição inesperada — verifique o escape do campo."));
+        if (record.HadEmbeddedNewline)
+            result.Findings.Add(Erro(record.Line, ValidationMessages.QuebraDentroDeCampo, autoFixed: true));
+        if (record.MalformedQuote)
+            result.Findings.Add(Aviso(record.Line, ValidationMessages.AspasInesperadas));
     }
 
-    private static List<string> CheckColumnCount(CsvRecord rec, ValidationResult r)
+    private static List<string> CheckColumnCount(CsvRecord record, ValidationResult result)
     {
-        var mismatch = $"Esperado {ColCount} colunas, encontrado {rec.Fields.Count}";
+        var found = record.Fields.Count;
 
-        if (rec.Fields.Count > ColCount)
+        if (found > ColCount)
         {
-            var cleaned = CleanSeparators(rec.Fields, ColCount);
+            var cleaned = TrimEmptyToTarget(record.Fields, ColCount);
             if (cleaned.Count == ColCount)
             {
-                var removed = rec.Fields.Count - cleaned.Count;
-                r.SemicolonsRemoved += removed;
-                r.Findings.Add(Aviso(rec.Line,
-                    $"{removed} ponto(s) e vírgula desnecessário(s) (campos vazios a mais) — removido(s) no corrigido.", autoFixed: true));
+                result.Findings.Add(Aviso(record.Line,
+                    ValidationMessages.SeparadoresRemovidos(found - cleaned.Count), autoFixed: true));
                 return cleaned;
             }
 
-            r.Findings.Add(Erro(rec.Line,
-                $"{mismatch} — separadores a mais COM conteúdo; não dá pra limpar sozinho."));
+            result.Findings.Add(Erro(record.Line, ValidationMessages.SeparadoresComConteudo(ColCount, found)));
         }
-        else if (rec.Fields.Count < ColCount)
+        else if (found < ColCount)
         {
-            r.Findings.Add(Erro(rec.Line, $"{mismatch} — faltando coluna/separador."));
+            result.Findings.Add(Erro(record.Line, ValidationMessages.ColunaFaltando(ColCount, found)));
         }
-        else if (HasConsecutiveEmpties(rec.Fields, 2))
+        else if (HasConsecutiveEmpties(record.Fields, MinAdjacentEmptyFields))
         {
-            r.Findings.Add(Aviso(rec.Line,
-                "Pontos e vírgulas sequenciais (2+ campos vazios seguidos) — confira se algum é desnecessário."));
+            result.Findings.Add(Aviso(record.Line, ValidationMessages.VirgulasSequenciais));
         }
 
-        return rec.Fields;
+        return record.Fields;
     }
 
-    private static void CheckSemicolonRun(CsvRecord rec, ValidationResult r)
+    private static void CheckFields(CsvRecord record, ValidationResult result)
     {
-        var semiRun = MaxSemicolonRun(rec.RawText, Delimiter);
-        if (semiRun > 5)
-            r.Findings.Add(Aviso(rec.Line,
-                $"Mais de 5 ';' seguidos ({semiRun}) — removidos no corrigido.", autoFixed: true));
-    }
-
-    private static void CheckFields(CsvRecord rec, ValidationResult r)
-    {
-        for (var c = 0; c < rec.Fields.Count; c++)
+        for (var col = 0; col < record.Fields.Count; col++)
         {
-            var val = rec.Fields[c];
-            var colName = c < ExpectedHeader.Length ? ExpectedHeader[c] : $"Coluna {c + 1}";
+            var value = record.Fields[col];
+            var columnName = col < ExpectedHeader.Length ? ExpectedHeader[col] : ValidationMessages.Coluna(col + 1);
 
-            if (val.Length > 0 && char.IsWhiteSpace(val[^1]))
-                r.Findings.Add(new Finding(Severity.Erro, rec.Line, colName,
-                    $"Espaço em branco no fim do campo: \"{Show(val)}\".", AutoFixed: true));
+            if (EndsWithWhitespace(value))
+                result.Findings.Add(new Finding(Severity.Erro, record.Line, columnName,
+                    ValidationMessages.EspacoNoFim(Preview(value)), AutoFixed: true));
 
-            foreach (var issue in CheckBrackets(val))
-                r.Findings.Add(new Finding(Severity.Erro, rec.Line, colName,
-                    $"{issue} em \"{Show(val)}\"."));
+            foreach (var issue in FindBracketIssues(value))
+                result.Findings.Add(new Finding(Severity.Erro, record.Line, columnName,
+                    ValidationMessages.ProblemaNoCampo(issue, Preview(value))));
         }
     }
 
-    private static void AppendCorrectedRow(StringBuilder sb, List<string> fields, ValidationResult r)
+    private static void AppendCorrectedRow(StringBuilder corrected, List<string> fields)
     {
-        for (var c = 0; c < fields.Count; c++)
+        for (var col = 0; col < fields.Count; col++)
         {
-            var original = fields[c];
-            var fixedVal = original.Replace('\n', ' ').TrimEnd();
-            if (fixedVal.Length != original.Length) r.CellsTrimmed++;
-            if (c > 0) sb.Append(Delimiter);
-            sb.Append(Serialize(fixedVal));
+            var fixedValue = fields[col].Replace('\n', ' ').TrimEnd();
+            if (col > 0) corrected.Append(Delimiter);
+            corrected.Append(ToCsvField(fixedValue));
         }
-        sb.Append("\r\n");
+        corrected.Append("\r\n");
     }
 
-    private static void ValidateHeader(CsvRecord header, ValidationResult r)
+    private static void ValidateHeader(CsvRecord header, ValidationResult result)
     {
         if (header.Fields.Count != ColCount)
-            r.Findings.Add(new Finding(Severity.Erro, header.Line, "Cabeçalho",
-                $"Cabeçalho com {header.Fields.Count} colunas, esperado {ColCount}."));
+            result.Findings.Add(new Finding(Severity.Erro, header.Line, ValidationMessages.ColunaCabecalho,
+                ValidationMessages.CabecalhoContagem(header.Fields.Count, ColCount)));
 
-        var n = Math.Min(header.Fields.Count, ColCount);
-        for (var c = 0; c < n; c++)
+        var compareCount = Math.Min(header.Fields.Count, ColCount);
+        for (var col = 0; col < compareCount; col++)
         {
-            var got = header.Fields[c].Trim();
-            if (!string.Equals(got, ExpectedHeader[c], StringComparison.Ordinal))
-                r.Findings.Add(new Finding(Severity.Erro, header.Line, $"Coluna {c + 1}",
-                    $"Cabeçalho fora de ordem/descrição: esperado \"{ExpectedHeader[c]}\", encontrado \"{got}\"."));
+            var got = header.Fields[col].Trim();
+            if (!string.Equals(got, ExpectedHeader[col], StringComparison.Ordinal))
+                result.Findings.Add(new Finding(Severity.Erro, header.Line, ValidationMessages.Coluna(col + 1),
+                    ValidationMessages.CabecalhoForaDeOrdem(ExpectedHeader[col], got)));
         }
     }
 
-    private static void CheckRule1(int line, List<string> fields, Dictionary<string, (string Desc, int Line)>[] maps, ValidationResult r)
+    private static void CheckDescriptionConsistency(
+        int line, List<string> fields,
+        Dictionary<string, (string Description, int Line)>[] knownByLevel, ValidationResult result)
     {
-        for (var l = 0; l < Levels.Length; l++)
+        for (var levelIndex = 0; levelIndex < Levels.Length; levelIndex++)
         {
-            var (name, orderIdx, descIdx, scopeIdx) = Levels[l];
-            var key = string.Join('¦', scopeIdx.Select(ix => fields[ix].Trim()));
-            var desc = fields[descIdx].TrimEnd();
-            var orderVal = fields[orderIdx].Trim();
+            var (name, orderColumn, descColumn, scopeColumns) = Levels[levelIndex];
+            var key = string.Join(KeySeparator, scopeColumns.Select(i => fields[i].Trim()));
+            var description = fields[descColumn].TrimEnd();
+            var order = fields[orderColumn].Trim();
+            var known = knownByLevel[levelIndex];
 
-            if (maps[l].TryGetValue(key, out var prev))
+            if (!known.TryGetValue(key, out var existing))
             {
-                if (!string.Equals(prev.Desc, desc, StringComparison.Ordinal))
-                    r.Findings.Add(new Finding(Severity.Erro, line, $"Descrição do {name.ToLowerInvariant()}",
-                        $"{name} ordem '{orderVal}' tem descrição \"{desc}\", mas a linha {prev.Line} definiu \"{prev.Desc}\"."));
+                known[key] = (description, line);
             }
-            else
+            else if (!string.Equals(existing.Description, description, StringComparison.Ordinal))
             {
-                maps[l][key] = (desc, line);
-            }
-        }
-    }
-
-    private static List<string> CleanSeparators(List<string> fields, int target)
-    {
-        var c = new List<string>(fields);
-        while (c.Count > target && string.IsNullOrWhiteSpace(c[^1]))
-            c.RemoveAt(c.Count - 1);
-        for (var i = c.Count - 1; i > 0 && c.Count > target; i--)
-            if (string.IsNullOrWhiteSpace(c[i]) && string.IsNullOrWhiteSpace(c[i - 1]))
-                c.RemoveAt(i);
-        return c;
-    }
-
-    private static int MaxSemicolonRun(string raw, char delim)
-    {
-        var max = 0;
-        var cur = 0;
-        var inQuotes = false;
-        for (var i = 0; i < raw.Length; i++)
-        {
-            var ch = raw[i];
-            if (ch == '"')
-            {
-                if (inQuotes && i + 1 < raw.Length && raw[i + 1] == '"') i++;
-                else inQuotes = !inQuotes;
-                cur = 0;
-            }
-            else if (!inQuotes && ch == delim)
-            {
-                cur++;
-                if (cur > max) max = cur;
-            }
-            else cur = 0;
-        }
-        return max;
-    }
-
-    private static bool HasConsecutiveEmpties(List<string> fields, int run)
-    {
-        var streak = 0;
-        foreach (var f in fields)
-        {
-            if (string.IsNullOrWhiteSpace(f)) { if (++streak >= run) return true; }
-            else streak = 0;
-        }
-        return false;
-    }
-
-    private static List<string> CheckBrackets(string s)
-    {
-        var issues = new List<string>();
-        if (!s.Contains('[') && !s.Contains(']')) return issues;
-
-        var depth = 0;
-        var balanceBad = false;
-        foreach (var ch in s)
-        {
-            if (ch == '[') depth++;
-            else if (ch == ']')
-            {
-                if (depth == 0) { issues.Add("Colchete que fecha ']' sem abertura correspondente"); balanceBad = true; break; }
-                depth--;
+                result.Findings.Add(new Finding(Severity.Erro, line, ValidationMessages.ColunaDescricao(name),
+                    ValidationMessages.DescricaoDivergente(name, order, description, existing.Line, existing.Description)));
             }
         }
-        if (!balanceBad && depth > 0) issues.Add("Colchete que abre '[' sem o ']' que fecha");
-
-        for (var i = 0; i < s.Length; i++)
-        {
-            if (s[i] == '[' && i + 1 < s.Length && char.IsWhiteSpace(s[i + 1]))
-                issues.Add("Espaço logo após '['");
-            if (s[i] == ']' && i - 1 >= 0 && char.IsWhiteSpace(s[i - 1]))
-                issues.Add("Espaço logo antes de ']'");
-        }
-        return issues;
-    }
-
-    private static string Serialize(string field)
-    {
-        var needQuote = field.Contains(Delimiter) || field.Contains('"');
-        return needQuote ? "\"" + field.Replace("\"", "\"\"") + "\"" : field;
-    }
-
-    private static string Show(string s)
-    {
-        s = s.Replace("\r", "\\r").Replace("\n", "\\n");
-        return s.Length > 60 ? s[..57] + "..." : s;
     }
 
     private static (Encoding Encoding, string Name) DetectEncoding(byte[] bytes)
     {
         var utf8 = new UTF8Encoding(false);
-        if (bytes is [0xEF, 0xBB, 0xBF, ..]) return (utf8, "UTF-8 (com BOM)");
+        if (bytes is [0xEF, 0xBB, 0xBF, ..]) return (utf8, ValidationMessages.EncodingUtf8ComBom);
 
         try
         {
             new UTF8Encoding(false, throwOnInvalidBytes: true).GetString(bytes);
-            return (utf8, "UTF-8");
+            return (utf8, ValidationMessages.EncodingUtf8);
         }
         catch (DecoderFallbackException)
         {
-            return (Encoding.Latin1, "Latin1/Windows-1252");
+            return (Encoding.Latin1, ValidationMessages.EncodingLatin1);
         }
+    }
+
+    private static bool EndsWithWhitespace(string value) =>
+        value.Length > 0 && char.IsWhiteSpace(value[^1]);
+
+    private static string Preview(string value)
+    {
+        value = value.Replace("\r", "\\r").Replace("\n", "\\n");
+        return value.Length > MaxPreviewLength ? value[..(MaxPreviewLength - 3)] + "..." : value;
+    }
+
+    private static string ToCsvField(string field)
+    {
+        var needsQuoting = field.Contains(Delimiter) || field.Contains('"');
+        return needsQuoting ? "\"" + field.Replace("\"", "\"\"") + "\"" : field;
+    }
+
+    private static bool HasConsecutiveEmpties(List<string> fields, int run)
+    {
+        var streak = 0;
+        foreach (var field in fields)
+        {
+            if (!string.IsNullOrWhiteSpace(field)) streak = 0;
+            else if (++streak >= run) return true;
+        }
+        return false;
+    }
+
+    private static List<string> TrimEmptyToTarget(List<string> fields, int target)
+    {
+        var trimmed = new List<string>(fields);
+        while (trimmed.Count > target && string.IsNullOrWhiteSpace(trimmed[^1]))
+            trimmed.RemoveAt(trimmed.Count - 1);
+        for (var i = trimmed.Count - 1; i > 0 && trimmed.Count > target; i--)
+            if (string.IsNullOrWhiteSpace(trimmed[i]) && string.IsNullOrWhiteSpace(trimmed[i - 1]))
+                trimmed.RemoveAt(i);
+        return trimmed;
+    }
+
+    private static List<string> FindBracketIssues(string value)
+    {
+        var issues = new List<string>();
+        if (!value.Contains('[') && !value.Contains(']')) return issues;
+
+        var depth = 0;
+        var balanceBad = false;
+        foreach (var ch in value)
+        {
+            if (ch == '[') depth++;
+            else if (ch == ']')
+            {
+                if (depth == 0) { issues.Add(ValidationMessages.ColcheteSemAbertura); balanceBad = true; break; }
+                depth--;
+            }
+        }
+        if (!balanceBad && depth > 0) issues.Add(ValidationMessages.ColcheteSemFechamento);
+
+        for (var i = 0; i < value.Length; i++)
+        {
+            if (value[i] == '[' && i + 1 < value.Length && char.IsWhiteSpace(value[i + 1]))
+                issues.Add(ValidationMessages.EspacoAposAbreColchete);
+            if (value[i] == ']' && i - 1 >= 0 && char.IsWhiteSpace(value[i - 1]))
+                issues.Add(ValidationMessages.EspacoAntesFechaColchete);
+        }
+        return issues;
     }
 }
