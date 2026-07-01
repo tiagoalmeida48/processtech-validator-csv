@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="pt-BR" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ProcessTech - Validador de CSV</title>
+  <link rel="icon" type="image/png" href="img/favicon.png" />
+  <link rel="stylesheet" href="css/styles.css" />
+  <script defer src="js/app.js"></script>
+</head>
+<body>
+  <div class="topbar">
+    <img class="brand" src="img/logo-trijay.png" alt="Trijay" />
+    <div class="themeSwitch">
+      <svg class="ti" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+      <button class="themeToggle" id="themeToggle" title="Alternar tema claro/escuro"><span class="knob"></span></button>
+      <svg class="ti" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
+    </div>
+  </div>
+
+  <div class="wrap">
+    <h1>Validador de CSV</h1>
+    <div class="sub">Arraste o arquivo, veja o que foi corrigido e o que precisa de ajuste, e baixe o CSV corrigido.</div>
+
+    <div class="card">
+      <div id="drop">
+        <div>Arraste o <strong>.csv</strong> aqui ou <strong>clique para escolher</strong></div>
+        <div id="fileInfo"></div>
+      </div>
+      <input type="file" id="file" accept=".csv,text/csv" class="hidden" />
+      <div class="row">
+        <button class="primary btn" id="go" disabled>
+          <svg class="bi" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/></svg>
+          <span class="lbl">Validar</span>
+        </button>
+        <button class="dark btn" id="clear">
+          <svg class="bi" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 3H2l8 9.46V19l4 2v-8.54l.9-1.05"/><path d="m22 3-5 5"/><path d="m17 3 5 5"/></svg>
+          <span class="lbl">Limpar</span>
+        </button>
+        <span id="msg" class="err"></span>
+      </div>
+    </div>
+
+    <div id="result" class="hidden">
+      <div class="card">
+        <div class="filemeta" id="filemeta"></div>
+
+        <div class="acc" id="accAutoWrap">
+          <button class="accHead" data-target="accAuto">
+            <span class="chev">▶</span>
+            <span class="accTitle">Correções aplicadas automaticamente</span>
+            <span class="badge ok" id="cAuto">0</span>
+          </button>
+          <div class="accBody" id="accAuto"></div>
+        </div>
+
+        <div class="acc" id="accManualWrap">
+          <button class="accHead" data-target="accManual">
+            <span class="chev">▶</span>
+            <span class="accTitle">Precisa de correção manual</span>
+            <span class="badge err" id="cManual">0</span>
+          </button>
+          <div class="accBody" id="accManual"></div>
+        </div>
+
+        <div class="row">
+          <button class="ghost" id="download">⬇ Baixar CSV corrigido</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>
