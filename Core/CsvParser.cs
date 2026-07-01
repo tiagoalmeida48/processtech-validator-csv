@@ -5,15 +5,13 @@ namespace ValidadorCsv.Core;
 
 internal static class CsvParser
 {
-    public static List<CsvRecord> Parse(string text, char delimiter, out bool unterminatedQuote)
+    public static (List<CsvRecord> Records, bool UnterminatedQuote) Parse(string text)
     {
-        var scanner = new Scanner(text, delimiter);
-        var records = scanner.ScanAll();
-        unterminatedQuote = scanner.UnterminatedQuote;
-        return records;
+        var scanner = new Scanner(text);
+        return (scanner.ScanAll(), scanner.UnterminatedQuote);
     }
 
-    private sealed class Scanner(string text, char delimiter)
+    private sealed class Scanner(string text)
     {
         private readonly List<CsvRecord> _records = [];
         private readonly StringBuilder _field = new();
@@ -66,7 +64,7 @@ internal static class CsvParser
         private void ScanOutsideQuotes(char c)
         {
             if (c == Quote) OpenQuoteOrFlagStray();
-            else if (c == delimiter) EndFieldAtDelimiter();
+            else if (c == Delimiter) EndFieldAtDelimiter();
             else if (c == Newline) EndLine();
             else AppendContent(c);
         }
@@ -106,13 +104,11 @@ internal static class CsvParser
         private void EndRecord()
         {
             EndField();
-            _records.Add(new CsvRecord
-            {
-                Line = _recordStartLine,
-                Fields = _fields,
-                HadEmbeddedNewline = _hadEmbeddedNewline,
-                MalformedQuote = _hadMalformedQuote,
-            });
+            _records.Add(new CsvRecord(
+                _recordStartLine,
+                _fields,
+                _hadEmbeddedNewline,
+                _hadMalformedQuote));
 
             _fields = [];
             _hadEmbeddedNewline = false;

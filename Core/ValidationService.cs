@@ -6,6 +6,9 @@ namespace ValidadorCsv.Core;
 
 public static class ValidationService
 {
+    private static readonly Encoding Utf8 = new UTF8Encoding(false);
+    private static readonly Encoding StrictUtf8 = new UTF8Encoding(false, true);
+
     private static readonly string[] ExpectedHeader =
     [
         "Ordem do ciclo", "Ordem do ciclo predecessor", "Descrição do Ciclo",
@@ -17,20 +20,14 @@ public static class ValidationService
         "Data de início esperada", "Data do fim esperado",
     ];
 
-    private static int ColCount => ExpectedHeader.Length;
+    private static int ColumnCount => ExpectedHeader.Length;
 
-    private static readonly (string Name, int OrderColumn, int DescColumn, int[] ScopeColumns)[] Levels =
+    private static readonly (string Name, int OrderColumn, int DescriptionColumn, int[] ScopeColumns)[] Levels =
     [
         ("Ciclo",  0, 2, [0]),
         ("Plano",  3, 5, [0, 3]),
         ("Pacote", 6, 8, [0, 3, 6]),
     ];
-
-    private static Finding Erro(int line, string message, bool autoFixed = false) =>
-        new(Severity.Erro, line, Finding.NoColumn, message, autoFixed);
-
-    private static Finding Aviso(int line, string message, bool autoFixed = false) =>
-        new(Severity.Aviso, line, Finding.NoColumn, message, autoFixed);
 
     public static ValidationOutcome Run(byte[] bytes)
     {
@@ -38,10 +35,10 @@ public static class ValidationService
         var text = encoding.GetString(bytes);
         if (text.StartsWith(Bom)) text = text[1..];
 
-        var (cleanLines, preActions) = PreCleaner.Clean(text, Delimiter);
+        var (cleanLines, preActions) = PreCleaner.Clean(text);
         var cleanedText = string.Join('\n', cleanLines.Select(l => l.Text));
 
-        var records = CsvParser.Parse(cleanedText, Delimiter, out bool unterminated);
+        var (records, unterminated) = CsvParser.Parse(cleanedText);
         var result = Validate(records, unterminated);
 
         var (auto, manual) = SplitFindings(result.Findings, preActions, cleanLines);
@@ -77,16 +74,16 @@ public static class ValidationService
 
     private static ValidationResult Validate(List<CsvRecord> records, bool unterminatedQuote)
     {
-        var result = new ValidationResult { RecordCount = Math.Max(0, records.Count - 1) };
-
-        if (unterminatedQuote)
-            result.Findings.Add(Erro(records[^1].Line, ValidationMessages.RegistroTruncado));
+        var result = new ValidationResult(Math.Max(0, records.Count - 1));
 
         if (records.Count == 0)
         {
-            result.Findings.Add(Erro(1, ValidationMessages.ArquivoVazio));
+            result.Findings.Add(Finding.Error(1, ValidationMessages.ArquivoVazio));
             return result;
         }
+
+        if (unterminatedQuote)
+            result.Findings.Add(Finding.Error(records[^1].Line, ValidationMessages.RegistroTruncado));
 
         ValidateHeader(records[0], result);
 
@@ -105,7 +102,7 @@ public static class ValidationService
             CheckFields(record, result);
 
             var isDataRow = index > 0;
-            if (isDataRow && fields.Count == ColCount)
+            if (isDataRow && fields.Count == ColumnCount)
                 CheckDescriptionConsistency(record.Line, fields, knownByLevel, result);
 
             AppendCorrectedRow(corrected, fields);
@@ -118,34 +115,37 @@ public static class ValidationService
     private static void CheckEmbeddedNewlineAndQuotes(CsvRecord record, ValidationResult result)
     {
         if (record.HadEmbeddedNewline)
-            result.Findings.Add(Erro(record.Line, ValidationMessages.QuebraDentroDeCampo, autoFixed: true));
+            result.Findings.Add(Finding.Error(record.Line,
+                ValidationMessages.QuebraDentroDeCampo, autoFixed: true));
         if (record.MalformedQuote)
-            result.Findings.Add(Aviso(record.Line, ValidationMessages.AspasInesperadas));
+            result.Findings.Add(Finding.Warning(record.Line, ValidationMessages.AspasInesperadas));
     }
 
     private static List<string> CheckColumnCount(CsvRecord record, ValidationResult result)
     {
         var found = record.Fields.Count;
 
-        if (found > ColCount)
+        if (found > ColumnCount)
         {
-            var cleaned = TrimEmptyToTarget(record.Fields, ColCount);
-            if (cleaned.Count == ColCount)
+            var cleaned = TrimEmptyToTarget(record.Fields, ColumnCount);
+            if (cleaned.Count == ColumnCount)
             {
-                result.Findings.Add(Aviso(record.Line,
+                result.Findings.Add(Finding.Warning(record.Line,
                     ValidationMessages.SeparadoresRemovidos(found - cleaned.Count), autoFixed: true));
                 return cleaned;
             }
 
-            result.Findings.Add(Erro(record.Line, ValidationMessages.SeparadoresComConteudo(ColCount, found)));
+            result.Findings.Add(Finding.Error(record.Line,
+                ValidationMessages.SeparadoresComConteudo(ColumnCount, found)));
         }
-        else if (found < ColCount)
+        else if (found < ColumnCount)
         {
-            result.Findings.Add(Erro(record.Line, ValidationMessages.ColunaFaltando(ColCount, found)));
+            result.Findings.Add(Finding.Error(record.Line,
+                ValidationMessages.ColunaFaltando(ColumnCount, found)));
         }
         else if (HasConsecutiveEmpties(record.Fields, MinAdjacentEmptyFields))
         {
-            result.Findings.Add(Aviso(record.Line, ValidationMessages.VirgulasSequenciais));
+            result.Findings.Add(Finding.Warning(record.Line, ValidationMessages.VirgulasSequenciais));
         }
 
         return record.Fields;
@@ -159,11 +159,12 @@ public static class ValidationService
             var columnName = col < ExpectedHeader.Length ? ExpectedHeader[col] : ValidationMessages.Coluna(col + 1);
 
             if (EndsWithWhitespace(value))
-                result.Findings.Add(new Finding(Severity.Erro, record.Line, columnName,
-                    ValidationMessages.EspacoNoFim(Preview(value)), AutoFixed: true));
+                result.Findings.Add(Finding.Error(record.Line, columnName,
+                    ValidationMessages.EspacoNoFim(Preview(value)),
+                    autoFixed: true));
 
             foreach (var issue in FindBracketIssues(value))
-                result.Findings.Add(new Finding(Severity.Erro, record.Line, columnName,
+                result.Findings.Add(Finding.Error(record.Line, columnName,
                     ValidationMessages.ProblemaNoCampo(issue, Preview(value))));
         }
     }
@@ -181,16 +182,16 @@ public static class ValidationService
 
     private static void ValidateHeader(CsvRecord header, ValidationResult result)
     {
-        if (header.Fields.Count != ColCount)
-            result.Findings.Add(new Finding(Severity.Erro, header.Line, ValidationMessages.ColunaCabecalho,
-                ValidationMessages.CabecalhoContagem(header.Fields.Count, ColCount)));
+        if (header.Fields.Count != ColumnCount)
+            result.Findings.Add(Finding.Error(header.Line, ValidationMessages.ColunaCabecalho,
+                ValidationMessages.CabecalhoContagem(header.Fields.Count, ColumnCount)));
 
-        var compareCount = Math.Min(header.Fields.Count, ColCount);
+        var compareCount = Math.Min(header.Fields.Count, ColumnCount);
         for (var col = 0; col < compareCount; col++)
         {
             var got = header.Fields[col].Trim();
             if (!string.Equals(got, ExpectedHeader[col], StringComparison.Ordinal))
-                result.Findings.Add(new Finding(Severity.Erro, header.Line, ValidationMessages.Coluna(col + 1),
+                result.Findings.Add(Finding.Error(header.Line, ValidationMessages.Coluna(col + 1),
                     ValidationMessages.CabecalhoForaDeOrdem(ExpectedHeader[col], got)));
         }
     }
@@ -201,9 +202,9 @@ public static class ValidationService
     {
         for (var levelIndex = 0; levelIndex < Levels.Length; levelIndex++)
         {
-            var (name, orderColumn, descColumn, scopeColumns) = Levels[levelIndex];
+            var (name, orderColumn, descriptionColumn, scopeColumns) = Levels[levelIndex];
             var key = string.Join(KeySeparator, scopeColumns.Select(i => fields[i].Trim()));
-            var description = fields[descColumn].TrimEnd();
+            var description = fields[descriptionColumn].TrimEnd();
             var order = fields[orderColumn].Trim();
             var known = knownByLevel[levelIndex];
 
@@ -213,21 +214,22 @@ public static class ValidationService
             }
             else if (!string.Equals(existing.Description, description, StringComparison.Ordinal))
             {
-                result.Findings.Add(new Finding(Severity.Erro, line, ValidationMessages.ColunaDescricao(name),
-                    ValidationMessages.DescricaoDivergente(name, order, description, existing.Line, existing.Description)));
+                result.Findings.Add(Finding.Error(line, ValidationMessages.ColunaDescricao(name),
+                    ValidationMessages.DescricaoDivergente(
+                        name, order, description, existing.Line, existing.Description)));
             }
         }
     }
 
     private static (Encoding Encoding, string Name) DetectEncoding(byte[] bytes)
     {
-        var utf8 = new UTF8Encoding(false);
-        if (bytes is [0xEF, 0xBB, 0xBF, ..]) return (utf8, ValidationMessages.EncodingUtf8ComBom);
+        if (bytes is [0xEF, 0xBB, 0xBF, ..])
+            return (Utf8, ValidationMessages.EncodingUtf8ComBom);
 
         try
         {
-            new UTF8Encoding(false, throwOnInvalidBytes: true).GetString(bytes);
-            return (utf8, ValidationMessages.EncodingUtf8);
+            StrictUtf8.GetString(bytes);
+            return (Utf8, ValidationMessages.EncodingUtf8);
         }
         catch (DecoderFallbackException)
         {

@@ -10,16 +10,14 @@ internal static partial class PreCleaner
     [GeneratedRegex(@"^\s*\d+;")]
     private static partial Regex RecordStart();
 
-    private static readonly char[] JoinTrimChars = [';', ' ', '\t'];
+    private static readonly char[] JoinTrimChars = [Delimiter, ' ', '\t'];
 
-    private static Finding AvisoCorrigido(int line, string mensagem) => new(Severity.Aviso, line, Finding.NoColumn, mensagem, AutoFixed: true);
-
-    public static (List<LogicalLine> Lines, List<Finding> Actions) Clean(string text, char delimiter)
+    public static (List<LogicalLine> Lines, List<Finding> Actions) Clean(string text)
     {
         var actions = new List<Finding>();
         var lines = new List<LogicalLine>();
 
-        var physicalLines = text.Replace("\r\n", "\n").Replace("\r", "\n").Split('\n');
+        var physicalLines = text.ReplaceLineEndings(Newline.ToString()).Split(Newline);
 
         for (var i = 0; i < physicalLines.Length; i++)
         {
@@ -37,16 +35,18 @@ internal static partial class PreCleaner
                 var last = lines[^1];
                 var joined = last.Text.TrimEnd(JoinTrimChars) + " " + line.TrimStart(JoinTrimChars);
                 lines[^1] = last with { Text = joined };
-                actions.Add(AvisoCorrigido(last.Orig, ValidationMessages.QuebraJuntada(physicalNumber, last.Orig)));
+                actions.Add(Finding.Warning(last.Orig,
+                    ValidationMessages.QuebraJuntada(physicalNumber, last.Orig), autoFixed: true));
             }
         }
 
         for (var i = 0; i < lines.Count; i++)
         {
-            var (clean, removed) = CollapseSemicolonRuns(lines[i].Text, delimiter, MinSemicolonRun);
+            var (clean, removed) = CollapseSemicolonRuns(lines[i].Text);
             if (removed > 0)
             {
-                actions.Add(AvisoCorrigido(lines[i].Orig, ValidationMessages.VirgulasEmSequencia(removed)));
+                actions.Add(Finding.Warning(lines[i].Orig,
+                    ValidationMessages.VirgulasEmSequencia(removed), autoFixed: true));
                 lines[i] = lines[i] with { Text = clean };
             }
         }
@@ -54,36 +54,40 @@ internal static partial class PreCleaner
         return (lines, actions);
     }
 
-    private static (string Text, int Removed) CollapseSemicolonRuns(string s, char delim, int threshold)
+    private static (string Text, int Removed) CollapseSemicolonRuns(string text)
     {
-        var sb = new StringBuilder(s.Length);
+        var result = new StringBuilder(text.Length);
         var inQuotes = false;
         var removed = 0;
         var i = 0;
-        while (i < s.Length)
+
+        while (i < text.Length)
         {
-            var c = s[i];
-            if (c == '"')
+            var c = text[i];
+            if (c == Quote)
             {
-                sb.Append(c);
-                if (inQuotes && i + 1 < s.Length && s[i + 1] == '"') { sb.Append('"'); i += 2; continue; }
+                result.Append(c);
+                if (inQuotes && i + 1 < text.Length && text[i + 1] == Quote)
+                { result.Append(Quote); i += 2; continue; }
                 inQuotes = !inQuotes;
                 i++;
                 continue;
             }
-            if (!inQuotes && c == delim)
+
+            if (!inQuotes && c == Delimiter)
             {
                 var j = i;
-                while (j < s.Length && s[j] == delim) j++;
+                while (j < text.Length && text[j] == Delimiter) j++;
                 var run = j - i;
-                if (run >= threshold) { sb.Append(' '); removed += run; }
-                else sb.Append(s, i, run);
+                if (run >= MinSemicolonRun) { result.Append(' '); removed += run; }
+                else result.Append(text, i, run);
                 i = j;
                 continue;
             }
-            sb.Append(c);
+
+            result.Append(c);
             i++;
         }
-        return (sb.ToString(), removed);
+        return (result.ToString(), removed);
     }
 }
