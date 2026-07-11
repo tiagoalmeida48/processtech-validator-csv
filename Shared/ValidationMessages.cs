@@ -16,7 +16,11 @@ internal static class ValidationMessages
 
     public const string EncodingUtf8ComBom = "UTF-8 (com BOM)";
     public const string EncodingUtf8 = "UTF-8";
-    public const string EncodingLatin1 = "Latin1/Windows-1252";
+    public const string EncodingWindows1252 = "Windows-1252 (ANSI)";
+    public const string EncodingUtf16Le = "UTF-16 LE";
+    public const string EncodingUtf16Be = "UTF-16 BE";
+    public const string EncodingUtf32Le = "UTF-32 LE";
+    public const string EncodingUtf32Be = "UTF-32 BE";
 
     public static string Coluna(int number) => $"Coluna {number}";
 

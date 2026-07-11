@@ -8,6 +8,15 @@ public static class ValidationService
 {
     private static readonly Encoding Utf8 = new UTF8Encoding(false);
     private static readonly Encoding StrictUtf8 = new UTF8Encoding(false, true);
+    private static readonly Encoding Windows1252 = LoadWindows1252();
+
+    private static Encoding LoadWindows1252()
+    {
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        try { return Encoding.GetEncoding(1252); }
+        catch (NotSupportedException) { return Encoding.Latin1; }
+        catch (ArgumentException) { return Encoding.Latin1; }
+    }
 
     private static readonly string[] ExpectedHeader =
     [
@@ -32,8 +41,7 @@ public static class ValidationService
     public static ValidationOutcome Run(byte[] bytes)
     {
         var (encoding, encodingName) = DetectEncoding(bytes);
-        var text = encoding.GetString(bytes);
-        if (text.StartsWith(Bom)) text = text[1..];
+        var text = encoding.GetString(bytes).Replace(Bom.ToString(), string.Empty);
 
         var (cleanLines, preActions) = PreCleaner.Clean(text);
         var cleanedText = string.Join('\n', cleanLines.Select(l => l.Text));
@@ -226,6 +234,18 @@ public static class ValidationService
         if (bytes is [0xEF, 0xBB, 0xBF, ..])
             return (Utf8, ValidationMessages.EncodingUtf8ComBom);
 
+        if (bytes is [0xFF, 0xFE, 0x00, 0x00, ..])
+            return (new UTF32Encoding(false, true), ValidationMessages.EncodingUtf32Le);
+
+        if (bytes is [0x00, 0x00, 0xFE, 0xFF, ..])
+            return (new UTF32Encoding(true, true), ValidationMessages.EncodingUtf32Be);
+
+        if (bytes is [0xFF, 0xFE, ..])
+            return (Encoding.Unicode, ValidationMessages.EncodingUtf16Le);
+
+        if (bytes is [0xFE, 0xFF, ..])
+            return (Encoding.BigEndianUnicode, ValidationMessages.EncodingUtf16Be);
+
         try
         {
             StrictUtf8.GetString(bytes);
@@ -233,7 +253,7 @@ public static class ValidationService
         }
         catch (DecoderFallbackException)
         {
-            return (Encoding.Latin1, ValidationMessages.EncodingLatin1);
+            return (Windows1252, ValidationMessages.EncodingWindows1252);
         }
     }
 

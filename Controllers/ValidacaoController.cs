@@ -26,7 +26,7 @@ public sealed class ValidacaoController : ControllerBase
         if (bytes is null) return BadRequest(new { erro });
 
         var outcome = ValidationService.Run(bytes);
-        byte[] csv = Utf8ComBom.GetBytes(outcome.CorrectedCsv);
+        byte[] csv = [.. Utf8ComBom.GetPreamble(), .. Utf8ComBom.GetBytes(outcome.CorrectedCsv)];
         return File(csv, "text/csv; charset=utf-8", "arquivo.corrigido.csv");
     }
 
